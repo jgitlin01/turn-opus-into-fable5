@@ -1,0 +1,30 @@
+{
+  "_readme": "Best-effort Retell agent-level payload for POST https://api.retellai.com/create-agent (Authorization: Bearer RETELL_API_KEY). The conversation flow itself must be created first (dashboard or POST /create-conversation-flow) following conversation-flow.md — its node/edge JSON schema changes often enough that hand-writing it here would risk drift; VALIDATE every field below against the current Retell API reference before use.",
+  "agent_name": "Freedom Water Systems Receptionist",
+  "voice_id": "REPLACE_WITH_ELEVENLABS_VOICE_ID (Retell voice id in the form '11labs-...')",
+  "language": "en-US",
+  "response_engine": {
+    "type": "conversation-flow",
+    "conversation_flow_id": "REPLACE_AFTER_CREATING_FLOW"
+  },
+  "webhook_url": "{{N8N_WEBHOOK_BASE_URL}}/post_call_sync",
+  "enable_backchannel": true,
+  "backchannel_frequency": 0.8,
+  "interruption_sensitivity": 0.9,
+  "responsiveness": 1,
+  "normalize_for_speech": true,
+  "end_call_after_silence_ms": 60000,
+  "max_call_duration_ms": 1800000,
+  "post_call_analysis_data": [
+    { "type": "string", "name": "first_name", "description": "Caller's first name as captured" },
+    { "type": "string", "name": "last_name", "description": "Caller's last name as captured" },
+    { "type": "string", "name": "email", "description": "Caller's confirmed email address" },
+    { "type": "string", "name": "phone_number", "description": "Caller's confirmed phone number" },
+    { "type": "string", "name": "city", "description": "Caller's city" },
+    { "type": "string", "name": "state", "description": "Caller's state" },
+    { "type": "enum", "name": "water_source", "choices": ["City Water", "Private Well"], "description": "Normalized water source" },
+    { "type": "enum", "name": "call_type", "choices": ["Sales Information", "Tech Support"], "description": "Routing outcome of Node 0" },
+    { "type": "enum", "name": "transfer_status", "choices": ["human_ready", "no_human", "not_attempted"], "description": "Result of the live-transfer attempt" },
+    { "type": "enum", "name": "booking_status", "choices": ["booked", "scheduled", "none"], "description": "booked = Cal.com appointment; scheduled = 15-min callback; none = neither" }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "type": "custom",
+  "name": "get_availability",
+  "description": "Queries Cal.com availability for the Freedom Water Systems event type and returns two human-readable options in the caller's timezone: one later today (respecting the minimum lead time) and one tomorrow. If no same-day slot exists it returns the next two available and sets same_day_available=false. Ask the caller's timezone BEFORE calling this.",
+  "url": "{{N8N_WEBHOOK_BASE_URL}}/get_availability",
+  "method": "POST",
+  "timeout_ms": 15000,
+  "speak_during_execution": true,
+  "execution_message_description": "Say you're pulling up the calendar, e.g. 'Let me take a quick look at the schedule...'",
+  "speak_after_execution": true,
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "timezone": { "type": "string", "enum": ["Eastern", "Central", "Mountain", "Pacific"], "description": "Caller's timezone — ask 'Are you Eastern, Central, Mountain, or Pacific?' before calling" },
+      "first_name": { "type": "string", "description": "Caller's first name" }
+    },
+    "required": ["timezone"]
+  },
+  "response_variables": {
+    "availability_status": "$.status",
+    "slot_today": "$.slot_today",
+    "slot_today_day": "$.slot_today_day",
+    "slot_today_iso": "$.slot_today_iso",
+    "slot_tomorrow": "$.slot_tomorrow",
+    "slot_tomorrow_day": "$.slot_tomorrow_day",
+    "slot_tomorrow_iso": "$.slot_tomorrow_iso",
+    "same_day_available": "$.same_day_available",
+    "timezone": "$.timezone"
+  },
+  "_notes": "Offer {{slot_today}} first ('Are you available today at {{slot_today}} {{timezone}}?'); if declined offer {{slot_tomorrow}}; if both declined or status=='no_slots', offer to have the team call with more options (schedule_callback). If same_day_available is false, present the first slot with its day, not as 'today'. Pass the accepted slot's *_iso value to book_appointment as chosen_slot_iso."
+}

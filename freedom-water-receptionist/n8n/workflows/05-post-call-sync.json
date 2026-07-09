@@ -1,0 +1,137 @@
+{
+  "name": "FWS 05 — Post-Call Sync (Retell call_analyzed → GHL + SAS email)",
+  "settings": { "executionOrder": "v1" },
+  "meta": { "templateCredsSetupCompleted": false },
+  "nodes": [
+    {
+      "id": "pc-webhook",
+      "name": "Post Call Sync In",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-460, 0],
+      "webhookId": "fws-post-call-sync",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "post_call_sync",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "pc-if-analyzed",
+      "name": "Is call_analyzed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-220, 0],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "event-analyzed",
+              "leftValue": "={{ $json.body.event }}",
+              "rightValue": "call_analyzed",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "pc-extract",
+      "name": "Extract Call Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [20, -80],
+      "parameters": {
+        "jsCode": "// Pull captured variables from Retell's call_analyzed payload.\n// Values may live in custom_analysis_data (post-call analysis fields you define in\n// Retell) or in collected dynamic variables — check both, analysis wins.\nconst call = ($json.body && $json.body.call) || {};\nconst vars = call.retell_llm_dynamic_variables || call.collected_dynamic_variables || {};\nconst analysis = (call.call_analysis && call.call_analysis.custom_analysis_data) || {};\nconst g = k => {\n  const a = analysis[k];\n  if (a !== undefined && a !== null && a !== '') return a;\n  const v = vars[k];\n  return (v !== undefined && v !== null) ? v : '';\n};\nlet water = String(g('water_source') || '').toLowerCase();\nwater = water.includes('well') ? 'Private Well' : (water.includes('city') ? 'City Water' : g('water_source'));\nconst fields = {\n  first_name: g('first_name'), last_name: g('last_name'), email: g('email'),\n  phone_number: g('phone_number') || call.from_number || '', city: g('city'), state: g('state'),\n  water_source: water,\n  call_type: g('call_type') === 'Tech Support' ? 'Tech Support' : 'Sales Information',\n  transfer_status: g('transfer_status'), transfer_number: g('transfer_number'),\n  caller_id: call.from_number || '', dnis: call.to_number || '',\n  agent_id: call.agent_id || '', agent_name: 'Freedom Water Systems Receptionist',\n  session_start_iso: call.start_timestamp ? new Date(call.start_timestamp).toISOString() : new Date().toISOString(),\n  call_id: call.call_id || '',\n  recording_url: call.recording_url || '',\n  summary: (call.call_analysis && call.call_analysis.call_summary) || '',\n  transcript: call.transcript || ''\n};\nconst customFields = [];\nif ($env.GHL_CF_WATER_SOURCE_ID && fields.water_source) customFields.push({ id: $env.GHL_CF_WATER_SOURCE_ID, field_value: fields.water_source });\nif ($env.GHL_CF_STATE_ID && fields.state) customFields.push({ id: $env.GHL_CF_STATE_ID, field_value: fields.state });\nlet outcome;\nif (fields.call_type === 'Tech Support') outcome = fields.transfer_status === 'human_ready' ? 'Tech Support - Transferred' : 'General Message - Tech Support';\nelse if (fields.transfer_status === 'human_ready') outcome = 'Sales Inquiry - Transferred';\nelse if (String(g('booking_status')) === 'booked') outcome = 'Sales Inquiry - Appointment Booked';\nelse if (String(g('booking_status')) === 'scheduled') outcome = 'Sales Inquiry - Callback Scheduled';\nelse outcome = 'Sales Inquiry - Unable to Transfer';\nif ($env.GHL_CF_CALL_OUTCOME_ID) customFields.push({ id: $env.GHL_CF_CALL_OUTCOME_ID, field_value: outcome });\nconst ghlBody = {\n  locationId: $env.GHL_LOCATION_ID,\n  firstName: fields.first_name, lastName: fields.last_name, email: fields.email,\n  phone: fields.phone_number, city: fields.city, state: fields.state,\n  source: 'AI Receptionist', customFields\n};\nreturn [{ json: { ...fields, call_outcome: outcome, ghlBody } }];"
+      }
+    },
+    {
+      "id": "pc-ghl-upsert",
+      "name": "GHL Upsert Contact (v2 HTTP — custom-field safe)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, -80],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/contacts/upsert",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Version", "value": "2021-07-28" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.ghlBody) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_GHL_CREDENTIAL_ID", "name": "GHL v2 API (Authorization: Bearer ...)" }
+      }
+    },
+    {
+      "id": "pc-verify",
+      "name": "Verify GHL Write",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, -80],
+      "parameters": {
+        "jsCode": "// Defensive logging per build brief: confirm the contact write landed.\nconst prev = $('Extract Call Data').first().json;\nconst resp = $json || {};\nconst contactId = (resp.contact && resp.contact.id) || null;\nif (!contactId) {\n  console.log('GHL UPSERT FAILED for call ' + prev.call_id + ': ' + JSON.stringify(resp).slice(0, 500));\n} else {\n  console.log('GHL upsert OK for call ' + prev.call_id + ' -> contact ' + contactId);\n}\nreturn [{ json: { ...prev, ghl_contact_id: contactId, ghl_write_ok: !!contactId } }];"
+      }
+    },
+    {
+      "id": "pc-ghl-note",
+      "name": "GHL Add Call Note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, -80],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{ $json.ghl_contact_id || 'MISSING_CONTACT' }}/notes",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Version", "value": "2021-07-28" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: 'AI Receptionist call ' + $json.call_id + '\\nOutcome: ' + $json.call_outcome + '\\nSummary: ' + ($json.summary || 'n/a') + '\\nRecording: ' + ($json.recording_url || 'n/a') + '\\nTranscript:\\n' + ($json.transcript || '').slice(0, 4000) }) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_GHL_CREDENTIAL_ID", "name": "GHL v2 API (Authorization: Bearer ...)" }
+      }
+    },
+    {
+      "id": "pc-sas",
+      "name": "Send SAS Summary Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, -80],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_WEBHOOK_BASE_URL }}/send_notification_email",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ first_name: $('Verify GHL Write').first().json.first_name, last_name: $('Verify GHL Write').first().json.last_name, email: $('Verify GHL Write').first().json.email, phone_number: $('Verify GHL Write').first().json.phone_number, city: $('Verify GHL Write').first().json.city, state: $('Verify GHL Write').first().json.state, water_source: $('Verify GHL Write').first().json.water_source, call_type: $('Verify GHL Write').first().json.call_type, transfer_status: $('Verify GHL Write').first().json.transfer_status, transfer_number: $('Verify GHL Write').first().json.transfer_number, caller_id: $('Verify GHL Write').first().json.caller_id, dnis: $('Verify GHL Write').first().json.dnis, agent_id: $('Verify GHL Write').first().json.agent_id, agent_name: $('Verify GHL Write').first().json.agent_name, session_start_iso: $('Verify GHL Write').first().json.session_start_iso, call_outcome: $('Verify GHL Write').first().json.call_outcome }) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Post Call Sync In": { "main": [[{ "node": "Is call_analyzed?", "type": "main", "index": 0 }]] },
+    "Is call_analyzed?": { "main": [[{ "node": "Extract Call Data", "type": "main", "index": 0 }], []] },
+    "Extract Call Data": { "main": [[{ "node": "GHL Upsert Contact (v2 HTTP — custom-field safe)", "type": "main", "index": 0 }]] },
+    "GHL Upsert Contact (v2 HTTP — custom-field safe)": { "main": [[{ "node": "Verify GHL Write", "type": "main", "index": 0 }]] },
+    "Verify GHL Write": { "main": [[{ "node": "GHL Add Call Note", "type": "main", "index": 0 }]] },
+    "GHL Add Call Note": { "main": [[{ "node": "Send SAS Summary Email", "type": "main", "index": 0 }]] }
+  }
+}

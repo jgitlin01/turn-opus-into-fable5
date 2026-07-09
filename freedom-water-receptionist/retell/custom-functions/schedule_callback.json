@@ -1,0 +1,32 @@
+{
+  "type": "custom",
+  "name": "schedule_callback",
+  "description": "Schedules a ~15-minute callback for the caller: upserts the GoHighLevel contact, creates an opportunity and a high-priority 'call back now' task, and arms confirmation + reminder messages. Call when the caller chooses the quick-callback option after no agent was available.",
+  "url": "{{N8N_WEBHOOK_BASE_URL}}/schedule_callback",
+  "method": "POST",
+  "timeout_ms": 10000,
+  "speak_during_execution": true,
+  "execution_message_description": "Briefly confirm you're locking the callback in, e.g. 'Perfect, let me get that set up for you...'",
+  "speak_after_execution": true,
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "first_name": { "type": "string", "description": "Caller's first name" },
+      "last_name": { "type": "string", "description": "Caller's last name" },
+      "email": { "type": "string", "description": "Caller's email address" },
+      "phone_number": { "type": "string", "description": "Caller's phone number to call back" },
+      "city": { "type": "string", "description": "Caller's city" },
+      "state": { "type": "string", "description": "Caller's state" },
+      "water_source": { "type": "string", "enum": ["City Water", "Private Well"], "description": "Normalized water source" },
+      "call_type": { "type": "string", "description": "Sales Information" },
+      "timezone": { "type": "string", "enum": ["Eastern", "Central", "Mountain", "Pacific"], "description": "Caller's timezone if known; the server computes now+15min regardless" }
+    },
+    "required": ["first_name", "phone_number"]
+  },
+  "response_variables": {
+    "status": "$.status",
+    "callback_time": "$.callback_time",
+    "callback_time_human": "$.callback_time_human"
+  },
+  "_notes": "On status=='scheduled', speak the confirmation line ('someone will call you at {{phone_number}} in about 15 minutes — we'll also text and email you a confirmation'). On error/timeout, apologize and assure the caller the team will still reach out, then end warmly (details are captured by post-call sync regardless)."
+}

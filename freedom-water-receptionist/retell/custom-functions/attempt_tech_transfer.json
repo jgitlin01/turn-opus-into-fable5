@@ -1,0 +1,31 @@
+{
+  "type": "custom",
+  "name": "attempt_tech_transfer",
+  "description": "Rings the tech support office line via SignalWire with a press-1 whisper gate and reports whether a human accepted within the ring window. ALWAYS returns within ~32 seconds. Call this on the Tech Support path immediately after data capture, while speaking hold/reassurance messaging to the caller.",
+  "url": "{{N8N_WEBHOOK_BASE_URL}}/attempt_tech_transfer",
+  "method": "POST",
+  "timeout_ms": 35000,
+  "speak_during_execution": true,
+  "execution_message_description": "Reassure the caller warmly while checking support availability, e.g. 'Let me see if our technical support team is free right now — one moment.' Vary the phrasing; never leave silence.",
+  "speak_after_execution": true,
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "first_name": { "type": "string", "description": "Caller's first name" },
+      "last_name": { "type": "string", "description": "Caller's last name" },
+      "email": { "type": "string", "description": "Caller's email address, confirmed by repeating it back" },
+      "phone_number": { "type": "string", "description": "Caller's phone number, confirmed by repeating it back" },
+      "city": { "type": "string", "description": "Caller's city" },
+      "state": { "type": "string", "description": "Caller's state" },
+      "water_source": { "type": "string", "enum": ["City Water", "Private Well"], "description": "Normalized water source" },
+      "call_type": { "type": "string", "enum": ["Tech Support"], "description": "Always 'Tech Support' for this function" }
+    },
+    "required": ["first_name", "phone_number"]
+  },
+  "response_variables": {
+    "transfer_status": "$.transfer_status",
+    "agent_call_sid": "$.agent_call_sid",
+    "transfer_number": "$.transfer_number"
+  },
+  "_notes": "Flow edges: 'human_ready' -> warm transfer to {{transfer_number}} (the office line); 'no_human' AND error/timeout -> 'support team will reach out' script, then call send_notification_email with call_type='Tech Support', then end call politely."
+}

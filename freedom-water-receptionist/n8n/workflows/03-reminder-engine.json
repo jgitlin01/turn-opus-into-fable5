@@ -1,0 +1,145 @@
+{
+  "name": "FWS 03 — Reminder Engine (confirmation + T-60 + T-15, NOTIFICATION_MODE gated)",
+  "settings": { "executionOrder": "v1" },
+  "meta": { "templateCredsSetupCompleted": false },
+  "nodes": [
+    {
+      "id": "re-webhook",
+      "name": "Reminder Engine In",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-460, 0],
+      "webhookId": "fws-reminder-engine",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "reminder-engine",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "re-compute",
+      "name": "Compute Reminder Schedule",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-220, 0],
+      "parameters": {
+        "jsCode": "// SAFETY GATE: every recipient below is decided by NOTIFICATION_MODE.\n// TEST -> only TEST_EMAIL / TEST_SMS_NUMBER. LIVE -> the caller's real email/phone.\nconst p = $json.body || {};\nconst mode = String($env.NOTIFICATION_MODE || 'TEST').toUpperCase();\nconst toEmail = mode === 'LIVE' ? (p.email || '') : ($env.TEST_EMAIL || 'jeff@jaggededgemarketing.com');\nconst toSms = mode === 'LIVE' ? (p.phone_number || '') : ($env.TEST_SMS_NUMBER || '');\nconst companyPhone = $env.COMPANY_PHONE || '[TODO company phone]';\nconst firstName = p.first_name || 'there';\nconst phoneNumber = p.phone_number || 'your phone';\nconst tz = p.timezone_human || p.timezone || '';\nconst appt = new Date(p.appointment_time_iso);\nif (isNaN(appt)) return [];\nconst apptHuman = p.appointment_time_human || appt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: p.timezone || $env.COMPANY_TIMEZONE || 'America/Los_Angeles' });\nconst now = Date.now();\nconst out = [];\nconst base = { toEmail, toSms, mode };\n\nif (p.send_confirmation) {\n  const what = p.kind === 'callback' ? 'callback' : 'call';\n  out.push({ json: { ...base, type: 'confirmation', fireAtIso: new Date(now + 2000).toISOString(),\n    subject: `Confirmed: your Freedom Water Systems ${what} at ${apptHuman} ${tz}`.trim(),\n    emailText: `Hi ${firstName},\\n\\nYou're all set! A Freedom Water Systems specialist will call you at ${phoneNumber} at ${apptHuman} ${tz}.\\n\\nWe'll also remind you one hour before and again fifteen minutes before your call. If you need to reschedule, just reply to this email or call us at ${companyPhone}.\\n\\nTalk soon,\\nThe Freedom Water Systems Team`,\n    smsText: `Hi ${firstName}, this is Freedom Water Systems — you're confirmed for ${apptHuman} ${tz}. We'll call you at ${phoneNumber}. Need to reschedule? Reply here or call ${companyPhone}.` } });\n}\n\nconst t60 = appt.getTime() - 60 * 60000;\nif (t60 > now + 60000) {\n  out.push({ json: { ...base, type: 't60', fireAtIso: new Date(t60).toISOString(),\n    subject: 'Reminder: Your Freedom Water Systems call is in 1 hour',\n    emailText: `Hi ${firstName},\\n\\nThis is a friendly reminder that your call with a Freedom Water Systems specialist is coming up in about one hour, at ${apptHuman} ${tz}.\\n\\nWe'll call you at ${phoneNumber}. If you need to reschedule, just reply to this email or call us at ${companyPhone}.\\n\\nTalk soon,\\nThe Freedom Water Systems Team`,\n    smsText: `Hi ${firstName}, this is Freedom Water Systems. Your call with our specialist is in about 1 hour, at ${apptHuman} ${tz}. We'll call you at ${phoneNumber}. Need to reschedule? Reply here or call ${companyPhone}.` } });\n}\n\nconst t15 = appt.getTime() - 15 * 60000;\nif (t15 > now + 60000) {\n  out.push({ json: { ...base, type: 't15', fireAtIso: new Date(t15).toISOString(),\n    subject: 'Your Freedom Water Systems call is in 15 minutes',\n    emailText: `Hi ${firstName},\\n\\nYour call with a Freedom Water Systems specialist is coming up in about 15 minutes, at ${apptHuman} ${tz}. We'll be calling you at ${phoneNumber} shortly — please keep an eye on your phone.\\n\\nLooking forward to speaking with you,\\nThe Freedom Water Systems Team`,\n    smsText: `Hi ${firstName}, your Freedom Water Systems call is in ~15 minutes (${apptHuman} ${tz}). We'll call ${phoneNumber} shortly. See you then!` } });\n}\n\nreturn out;"
+      }
+    },
+    {
+      "id": "re-wait",
+      "name": "Wait Until Fire Time",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [20, 0],
+      "webhookId": "fws-reminder-wait",
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{ $json.fireAtIso }}"
+      }
+    },
+    {
+      "id": "re-has-email",
+      "name": "Has Email Recipient?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [260, -100],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "email-notempty",
+              "leftValue": "={{ $json.toEmail }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty", "singleValue": true }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "re-send-email",
+      "name": "Send Reminder Email (SMTP)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [500, -100],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM || 'Freedom Water Systems <notifications@freedomwatersystems.com>' }}",
+        "toEmail": "={{ $json.toEmail }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.emailText }}",
+        "options": {}
+      },
+      "credentials": {
+        "smtp": { "id": "REPLACE_SMTP_CREDENTIAL_ID", "name": "FWS SMTP" }
+      }
+    },
+    {
+      "id": "re-has-sms",
+      "name": "Has SMS Recipient?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [260, 100],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "sms-notempty",
+              "leftValue": "={{ $json.toSms }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty", "singleValue": true }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "re-send-sms",
+      "name": "Send Reminder SMS (SignalWire)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 100],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "=https://{{ $env.SIGNALWIRE_SPACE_URL }}/api/laml/2010-04-01/Accounts/{{ $env.SIGNALWIRE_PROJECT_ID }}/Messages.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            { "name": "To", "value": "={{ $json.toSms }}" },
+            { "name": "From", "value": "={{ $env.SMS_FROM_NUMBER || $env.SIGNALWIRE_CALLER_ID }}" },
+            { "name": "Body", "value": "={{ $json.smsText }}" }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpBasicAuth": { "id": "REPLACE_SIGNALWIRE_CREDENTIAL_ID", "name": "SignalWire REST (ProjectID/Token)" }
+      }
+    }
+  ],
+  "connections": {
+    "Reminder Engine In": { "main": [[{ "node": "Compute Reminder Schedule", "type": "main", "index": 0 }]] },
+    "Compute Reminder Schedule": { "main": [[{ "node": "Wait Until Fire Time", "type": "main", "index": 0 }]] },
+    "Wait Until Fire Time": {
+      "main": [[
+        { "node": "Has Email Recipient?", "type": "main", "index": 0 },
+        { "node": "Has SMS Recipient?", "type": "main", "index": 0 }
+      ]]
+    },
+    "Has Email Recipient?": { "main": [[{ "node": "Send Reminder Email (SMTP)", "type": "main", "index": 0 }], []] },
+    "Has SMS Recipient?": { "main": [[{ "node": "Send Reminder SMS (SignalWire)", "type": "main", "index": 0 }], []] }
+  }
+}

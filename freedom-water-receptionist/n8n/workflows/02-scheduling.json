@@ -1,0 +1,395 @@
+{
+  "name": "FWS 02 — Scheduling (callback / availability / booking)",
+  "settings": { "executionOrder": "v1" },
+  "meta": { "templateCredsSetupCompleted": false },
+  "nodes": [
+    {
+      "id": "sc-webhook",
+      "name": "Schedule Callback",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-460, -300],
+      "webhookId": "fws-schedule-callback",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "schedule_callback",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "sc-prep",
+      "name": "Prep Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-220, -300],
+      "parameters": {
+        "jsCode": "const body = $json.body || {};\nconst args = body.args || body;\nconst tzMap = { eastern: 'America/New_York', central: 'America/Chicago', mountain: 'America/Denver', pacific: 'America/Los_Angeles' };\nconst tzName = tzMap[String(args.timezone || '').toLowerCase()] || args.timezone || $env.COMPANY_TIMEZONE || 'America/Los_Angeles';\nconst cb = new Date(Date.now() + 15 * 60 * 1000);\nconst callback_time_iso = cb.toISOString();\nconst callback_time_human = cb.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: tzName });\nconst customFields = [];\nif ($env.GHL_CF_WATER_SOURCE_ID && args.water_source) customFields.push({ id: $env.GHL_CF_WATER_SOURCE_ID, field_value: args.water_source });\nif ($env.GHL_CF_STATE_ID && args.state) customFields.push({ id: $env.GHL_CF_STATE_ID, field_value: args.state });\nif ($env.GHL_CF_CALL_OUTCOME_ID) customFields.push({ id: $env.GHL_CF_CALL_OUTCOME_ID, field_value: 'Sales Inquiry - Callback Scheduled' });\nconst ghlBody = {\n  locationId: $env.GHL_LOCATION_ID,\n  firstName: args.first_name || '',\n  lastName: args.last_name || '',\n  email: args.email || '',\n  phone: args.phone_number || '',\n  city: args.city || '',\n  state: args.state || '',\n  source: 'AI Receptionist',\n  customFields\n};\nreturn [{ json: { args, tzName, callback_time_iso, callback_time_human, ghlBody } }];"
+      }
+    },
+    {
+      "id": "sc-respond",
+      "name": "Respond Scheduled",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [20, -300],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'scheduled', callback_time: $json.callback_time_iso, callback_time_human: $json.callback_time_human }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "sc-ghl-upsert",
+      "name": "GHL Upsert Contact (callback)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, -300],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/contacts/upsert",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Version", "value": "2021-07-28" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.ghlBody) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_GHL_CREDENTIAL_ID", "name": "GHL v2 API (Authorization: Bearer ...)" }
+      }
+    },
+    {
+      "id": "sc-ghl-opp",
+      "name": "GHL Create Opportunity (callback)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, -300],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/opportunities/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Version", "value": "2021-07-28" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ locationId: $env.GHL_LOCATION_ID, pipelineId: $env.GHL_PIPELINE_ID, pipelineStageId: $env.GHL_PIPELINE_STAGE_ID, contactId: ($json.contact && $json.contact.id) || null, status: 'open', name: 'AI Receptionist — 15-min callback: ' + ($('Prep Callback').first().json.args.first_name || '') + ' ' + ($('Prep Callback').first().json.args.last_name || '') }) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_GHL_CREDENTIAL_ID", "name": "GHL v2 API (Authorization: Bearer ...)" }
+      }
+    },
+    {
+      "id": "sc-ghl-task",
+      "name": "GHL Create Callback Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, -300],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{ $('GHL Upsert Contact (callback)').first().json.contact ? $('GHL Upsert Contact (callback)').first().json.contact.id : 'MISSING_CONTACT' }}/tasks",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Version", "value": "2021-07-28" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: 'CALL BACK NOW — AI receptionist promised a 15-minute callback', body: 'Caller: ' + ($('Prep Callback').first().json.args.first_name || '') + ' ' + ($('Prep Callback').first().json.args.last_name || '') + ' at ' + ($('Prep Callback').first().json.args.phone_number || '') + '. Water source: ' + ($('Prep Callback').first().json.args.water_source || 'unknown') + '. Promised time: ' + $('Prep Callback').first().json.callback_time_iso, dueDate: $('Prep Callback').first().json.callback_time_iso, completed: false }) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_GHL_CREDENTIAL_ID", "name": "GHL v2 API (Authorization: Bearer ...)" }
+      }
+    },
+    {
+      "id": "sc-reminders",
+      "name": "Trigger Reminder Engine (callback)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, -300],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_WEBHOOK_BASE_URL }}/reminder-engine",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ kind: 'callback', appointment_time_iso: $('Prep Callback').first().json.callback_time_iso, appointment_time_human: $('Prep Callback').first().json.callback_time_human, timezone: $('Prep Callback').first().json.tzName, timezone_human: $('Prep Callback').first().json.args.timezone || '', first_name: $('Prep Callback').first().json.args.first_name || '', phone_number: $('Prep Callback').first().json.args.phone_number || '', email: $('Prep Callback').first().json.args.email || '', send_confirmation: true }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "ga-webhook",
+      "name": "Get Availability",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-460, 0],
+      "webhookId": "fws-get-availability",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "get_availability",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "ga-prep",
+      "name": "Prep Slots Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-220, 0],
+      "parameters": {
+        "jsCode": "const body = $json.body || {};\nconst args = body.args || body;\nconst tzMap = { eastern: 'America/New_York', central: 'America/Chicago', mountain: 'America/Denver', pacific: 'America/Los_Angeles' };\nconst tzName = tzMap[String(args.timezone || '').toLowerCase()] || args.timezone || $env.COMPANY_TIMEZONE || 'America/Los_Angeles';\nconst now = new Date();\nconst end = new Date(now.getTime() + 3 * 24 * 3600 * 1000);\nreturn [{ json: { args, tzName, start: now.toISOString(), end: end.toISOString() } }];"
+      }
+    },
+    {
+      "id": "ga-calcom",
+      "name": "Cal.com Get Slots",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [20, 0],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.cal.com/v2/slots",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "cal-api-version", "value": "2024-09-04" }]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "eventTypeId", "value": "={{ $env.CALCOM_EVENT_TYPE_ID }}" },
+            { "name": "start", "value": "={{ $json.start }}" },
+            { "name": "end", "value": "={{ $json.end }}" },
+            { "name": "timeZone", "value": "={{ $json.tzName }}" }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_CALCOM_CREDENTIAL_ID", "name": "Cal.com v2 (Authorization: Bearer ...)" }
+      }
+    },
+    {
+      "id": "ga-pick",
+      "name": "Pick Two Slots",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 0],
+      "parameters": {
+        "jsCode": "const prep = $('Prep Slots Query').first().json;\nconst tzName = prep.tzName;\nconst minLeadMs = parseInt($env.CALCOM_MIN_LEAD_MINUTES || '120', 10) * 60000;\nconst resp = $json || {};\n// Cal.com v2 slots: { status: 'success', data: { 'YYYY-MM-DD': [{ start: iso }, ...] } }\nconst data = (resp.data && typeof resp.data === 'object') ? resp.data : {};\nlet all = [];\nfor (const day of Object.keys(data)) {\n  for (const s of (Array.isArray(data[day]) ? data[day] : [])) {\n    const iso = (s && (s.start || s.time)) || (typeof s === 'string' ? s : null);\n    if (iso) all.push(new Date(iso));\n  }\n}\nall = all.filter(d => !isNaN(d)).sort((a, b) => a - b);\nconst now = Date.now();\nconst fmtTime = d => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: tzName });\nconst fmtDay = d => d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: tzName });\nconst dayKey = d => d.toLocaleDateString('en-CA', { timeZone: tzName });\nconst todayKey = dayKey(new Date(now));\nconst tomorrowKey = dayKey(new Date(now + 864e5));\nconst eligible = all.filter(d => d.getTime() >= now + minLeadMs);\nlet slotToday = eligible.find(d => dayKey(d) === todayKey) || null;\nlet slotTomorrow = eligible.find(d => dayKey(d) === tomorrowKey) || null;\nconst same_day_available = !!slotToday;\nif (!slotToday || !slotTomorrow) {\n  const used = new Set([slotToday, slotTomorrow].filter(Boolean).map(d => d.getTime()));\n  const rest = eligible.filter(d => !used.has(d.getTime()));\n  if (!slotToday && rest.length) slotToday = rest.shift();\n  if (!slotTomorrow && rest.length) slotTomorrow = rest.shift();\n}\nconst tzHuman = prep.args.timezone || tzName;\nif (!slotToday && !slotTomorrow) {\n  return [{ json: { status: 'no_slots', timezone: tzHuman } }];\n}\nreturn [{ json: {\n  status: 'ok',\n  slot_today: slotToday ? fmtTime(slotToday) : null,\n  slot_today_day: slotToday ? fmtDay(slotToday) : null,\n  slot_today_iso: slotToday ? slotToday.toISOString() : null,\n  slot_tomorrow: slotTomorrow ? fmtTime(slotTomorrow) : null,\n  slot_tomorrow_day: slotTomorrow ? fmtDay(slotTomorrow) : null,\n  slot_tomorrow_iso: slotTomorrow ? slotTomorrow.toISOString() : null,\n  same_day_available,\n  timezone: tzHuman\n} }];"
+      }
+    },
+    {
+      "id": "ga-respond",
+      "name": "Respond Slots",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [500, 0],
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {}
+      }
+    },
+    {
+      "id": "ba-webhook",
+      "name": "Book Appointment",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-460, 300],
+      "webhookId": "fws-book-appointment",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "book_appointment",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "ba-prep",
+      "name": "Prep Booking",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-220, 300],
+      "parameters": {
+        "jsCode": "const body = $json.body || {};\nconst args = body.args || body;\nconst tzMap = { eastern: 'America/New_York', central: 'America/Chicago', mountain: 'America/Denver', pacific: 'America/Los_Angeles' };\nconst tzName = tzMap[String(args.timezone || '').toLowerCase()] || args.timezone || $env.COMPANY_TIMEZONE || 'America/Los_Angeles';\nconst iso = args.chosen_slot_iso;\nif (!iso) return [{ json: { error: 'missing_chosen_slot_iso', args, tzName } }];\nconst d = new Date(iso);\nconst booked_time_human = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: tzName }) + ' at ' + d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: tzName });\nconst calBody = {\n  start: iso,\n  eventTypeId: parseInt($env.CALCOM_EVENT_TYPE_ID, 10),\n  attendee: {\n    name: ((args.first_name || '') + ' ' + (args.last_name || '')).trim() || 'Caller',\n    email: args.email || $env.TEST_EMAIL,\n    timeZone: tzName,\n    phoneNumber: args.phone_number || ''\n  },\n  metadata: { source: 'ai-receptionist' }\n};\nconst customFields = [];\nif ($env.GHL_CF_WATER_SOURCE_ID && args.water_source) customFields.push({ id: $env.GHL_CF_WATER_SOURCE_ID, field_value: args.water_source });\nif ($env.GHL_CF_STATE_ID && args.state) customFields.push({ id: $env.GHL_CF_STATE_ID, field_value: args.state });\nif ($env.GHL_CF_CALL_OUTCOME_ID) customFields.push({ id: $env.GHL_CF_CALL_OUTCOME_ID, field_value: 'Sales Inquiry - Appointment Booked' });\nconst ghlBody = {\n  locationId: $env.GHL_LOCATION_ID,\n  firstName: args.first_name || '',\n  lastName: args.last_name || '',\n  email: args.email || '',\n  phone: args.phone_number || '',\n  city: args.city || '',\n  state: args.state || '',\n  source: 'AI Receptionist',\n  customFields\n};\nreturn [{ json: { args, tzName, chosen_slot_iso: iso, booked_time_human, calBody, ghlBody } }];"
+      }
+    },
+    {
+      "id": "ba-calcom",
+      "name": "Cal.com Book Slot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [20, 300],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.cal.com/v2/bookings",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "cal-api-version", "value": "2024-08-13" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.calBody) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_CALCOM_CREDENTIAL_ID", "name": "Cal.com v2 (Authorization: Bearer ...)" }
+      }
+    },
+    {
+      "id": "ba-if-ok",
+      "name": "Booking OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [260, 300],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cal-success",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "success",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ba-respond-booked",
+      "name": "Respond Booked",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [500, 220],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'booked', booked_time: $('Prep Booking').first().json.booked_time_human, booked_time_iso: $('Prep Booking').first().json.chosen_slot_iso }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "ba-ghl-upsert",
+      "name": "GHL Upsert Contact (booking)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 220],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/contacts/upsert",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Version", "value": "2021-07-28" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Prep Booking').first().json.ghlBody) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_GHL_CREDENTIAL_ID", "name": "GHL v2 API (Authorization: Bearer ...)" }
+      }
+    },
+    {
+      "id": "ba-ghl-opp",
+      "name": "GHL Create Opportunity (booking)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, 220],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/opportunities/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Version", "value": "2021-07-28" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ locationId: $env.GHL_LOCATION_ID, pipelineId: $env.GHL_PIPELINE_ID, pipelineStageId: $env.GHL_PIPELINE_STAGE_ID, contactId: ($json.contact && $json.contact.id) || null, status: 'open', name: 'AI Receptionist — booked ' + $('Prep Booking').first().json.booked_time_human + ': ' + ($('Prep Booking').first().json.args.first_name || '') + ' ' + ($('Prep Booking').first().json.args.last_name || '') }) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "REPLACE_GHL_CREDENTIAL_ID", "name": "GHL v2 API (Authorization: Bearer ...)" }
+      }
+    },
+    {
+      "id": "ba-reminders",
+      "name": "Trigger Reminder Engine (booking)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1220, 220],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_WEBHOOK_BASE_URL }}/reminder-engine",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ kind: 'appointment', appointment_time_iso: $('Prep Booking').first().json.chosen_slot_iso, appointment_time_human: $('Prep Booking').first().json.booked_time_human, timezone: $('Prep Booking').first().json.tzName, timezone_human: $('Prep Booking').first().json.args.timezone || '', first_name: $('Prep Booking').first().json.args.first_name || '', phone_number: $('Prep Booking').first().json.args.phone_number || '', email: $('Prep Booking').first().json.args.email || '', send_confirmation: true }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "ba-respond-failed",
+      "name": "Respond Booking Failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [500, 400],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"status\": \"error\", \"message\": \"booking_failed\" }",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Callback": { "main": [[{ "node": "Prep Callback", "type": "main", "index": 0 }]] },
+    "Prep Callback": { "main": [[{ "node": "Respond Scheduled", "type": "main", "index": 0 }]] },
+    "Respond Scheduled": { "main": [[{ "node": "GHL Upsert Contact (callback)", "type": "main", "index": 0 }]] },
+    "GHL Upsert Contact (callback)": { "main": [[{ "node": "GHL Create Opportunity (callback)", "type": "main", "index": 0 }]] },
+    "GHL Create Opportunity (callback)": { "main": [[{ "node": "GHL Create Callback Task", "type": "main", "index": 0 }]] },
+    "GHL Create Callback Task": { "main": [[{ "node": "Trigger Reminder Engine (callback)", "type": "main", "index": 0 }]] },
+    "Get Availability": { "main": [[{ "node": "Prep Slots Query", "type": "main", "index": 0 }]] },
+    "Prep Slots Query": { "main": [[{ "node": "Cal.com Get Slots", "type": "main", "index": 0 }]] },
+    "Cal.com Get Slots": { "main": [[{ "node": "Pick Two Slots", "type": "main", "index": 0 }]] },
+    "Pick Two Slots": { "main": [[{ "node": "Respond Slots", "type": "main", "index": 0 }]] },
+    "Book Appointment": { "main": [[{ "node": "Prep Booking", "type": "main", "index": 0 }]] },
+    "Prep Booking": { "main": [[{ "node": "Cal.com Book Slot", "type": "main", "index": 0 }]] },
+    "Cal.com Book Slot": { "main": [[{ "node": "Booking OK?", "type": "main", "index": 0 }]] },
+    "Booking OK?": {
+      "main": [
+        [{ "node": "Respond Booked", "type": "main", "index": 0 }],
+        [{ "node": "Respond Booking Failed", "type": "main", "index": 0 }]
+      ]
+    },
+    "Respond Booked": { "main": [[{ "node": "GHL Upsert Contact (booking)", "type": "main", "index": 0 }]] },
+    "GHL Upsert Contact (booking)": { "main": [[{ "node": "GHL Create Opportunity (booking)", "type": "main", "index": 0 }]] },
+    "GHL Create Opportunity (booking)": { "main": [[{ "node": "Trigger Reminder Engine (booking)", "type": "main", "index": 0 }]] }
+  }
+}

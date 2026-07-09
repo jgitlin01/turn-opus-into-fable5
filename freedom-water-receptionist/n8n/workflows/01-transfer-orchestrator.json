@@ -1,0 +1,472 @@
+{
+  "name": "FWS 01 — Transfer Orchestrator (whisper gate + agent spray)",
+  "settings": { "executionOrder": "v1" },
+  "meta": { "templateCredsSetupCompleted": false },
+  "nodes": [
+    {
+      "id": "wg-webhook",
+      "name": "Whisper Gate",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-460, -600],
+      "webhookId": "fws-whisper-gate",
+      "parameters": {
+        "multipleMethods": true,
+        "httpMethod": ["GET", "POST"],
+        "path": "whisper-gate",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "wg-respond",
+      "name": "Whisper Gate XML",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-180, -600],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "=<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response>\n  <Gather numDigits=\"1\" timeout=\"{{ $env.WHISPER_GATHER_TIMEOUT || 12 }}\" action=\"{{ $env.N8N_WEBHOOK_BASE_URL }}/whisper-confirm?session={{ $json.query.session }}\" method=\"POST\">\n    <Say voice=\"polly.Joanna\">New Freedom Water Systems lead. Press 1 to accept this call.</Say>\n  </Gather>\n  <Hangup/>\n</Response>",
+        "options": {
+          "responseHeaders": {
+            "entries": [{ "name": "Content-Type", "value": "application/xml" }]
+          }
+        }
+      }
+    },
+    {
+      "id": "wc-webhook",
+      "name": "Whisper Confirm",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-460, -360],
+      "webhookId": "fws-whisper-confirm",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whisper-confirm",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "wc-if-one",
+      "name": "Pressed One?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-220, -360],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "digits-eq-1",
+              "leftValue": "={{ $json.body.Digits }}",
+              "rightValue": "1",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "wc-record",
+      "name": "Record Acceptance (Redis)",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [20, -440],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "operation": "set",
+        "key": "=fws:accepted:{{ $json.query.session }}",
+        "value": "={{ JSON.stringify({ callSid: $json.body.CallSid, number: $json.body.To || $json.body.Called }) }}",
+        "expire": true,
+        "ttl": 180
+      },
+      "credentials": {
+        "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "FWS Redis" }
+      }
+    },
+    {
+      "id": "wc-accept-xml",
+      "name": "Accept XML (free the agent line)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [260, -440],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response>\n  <Say voice=\"polly.Joanna\">Great, connecting the customer to you now. This call will end, and your phone will ring again immediately with the customer live.</Say>\n  <Hangup/>\n</Response>",
+        "options": {
+          "responseHeaders": {
+            "entries": [{ "name": "Content-Type", "value": "application/xml" }]
+          }
+        }
+      }
+    },
+    {
+      "id": "wc-decline-xml",
+      "name": "Decline XML",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [20, -280],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response>\n  <Hangup/>\n</Response>",
+        "options": {
+          "responseHeaders": {
+            "entries": [{ "name": "Content-Type", "value": "application/xml" }]
+          }
+        }
+      }
+    },
+    {
+      "id": "ss-webhook",
+      "name": "Spray Status",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-460, -120],
+      "webhookId": "fws-spray-status",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "spray-status",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "ss-log",
+      "name": "Log Leg Status (Redis)",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [-220, -120],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "operation": "set",
+        "key": "=fws:status:{{ $json.query.session }}:{{ $json.body.CallSid }}",
+        "value": "={{ JSON.stringify({ status: $json.body.CallStatus, to: $json.body.To || $json.body.Called, ts: Date.now() }) }}",
+        "expire": true,
+        "ttl": 3600
+      },
+      "credentials": {
+        "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "FWS Redis" }
+      }
+    },
+    {
+      "id": "alt-webhook",
+      "name": "Attempt Live Transfer",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-460, 200],
+      "webhookId": "fws-attempt-live-transfer",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "attempt_live_transfer",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "alt-init",
+      "name": "Init Sales Spray",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-220, 200],
+      "parameters": {
+        "jsCode": "// One item per sales number. Empty/missing number list -> deadline 0 -> immediate no_human.\nconst body = $json.body || {};\nconst args = body.args || body;\nconst retellCallId = (body.call && body.call.call_id) || args.call_id || 'nocall';\nconst sessionId = `spray_${retellCallId}_${Date.now()}`;\nconst ringWindowMs = parseInt($env.SPRAY_RING_WINDOW || '30', 10) * 1000;\nconst numbers = ($env.SALES_AGENT_NUMBERS || '').split(',').map(n => n.trim()).filter(Boolean);\nif (numbers.length === 0) {\n  return [{ json: { sessionId, deadline: 0, number: null } }];\n}\nconst deadline = Date.now() + ringWindowMs;\nreturn numbers.map(number => ({ json: { sessionId, deadline, number } }));"
+      }
+    },
+    {
+      "id": "att-webhook",
+      "name": "Attempt Tech Transfer",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-460, 420],
+      "webhookId": "fws-attempt-tech-transfer",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "attempt_tech_transfer",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "att-init",
+      "name": "Init Tech Spray",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-220, 420],
+      "parameters": {
+        "jsCode": "const body = $json.body || {};\nconst args = body.args || body;\nconst retellCallId = (body.call && body.call.call_id) || args.call_id || 'nocall';\nconst sessionId = `tech_${retellCallId}_${Date.now()}`;\nconst ringWindowMs = parseInt($env.SPRAY_RING_WINDOW || '30', 10) * 1000;\nconst number = ($env.TECH_OFFICE_NUMBER || '').trim();\nif (!number) {\n  return [{ json: { sessionId, deadline: 0, number: null } }];\n}\nconst deadline = Date.now() + ringWindowMs;\nreturn [{ json: { sessionId, deadline, number } }];"
+      }
+    },
+    {
+      "id": "originate",
+      "name": "Originate Leg (SignalWire)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [20, 300],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "=https://{{ $env.SIGNALWIRE_SPACE_URL }}/api/laml/2010-04-01/Accounts/{{ $env.SIGNALWIRE_PROJECT_ID }}/Calls.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            { "name": "To", "value": "={{ $json.number }}" },
+            { "name": "From", "value": "={{ $env.SIGNALWIRE_CALLER_ID }}" },
+            { "name": "Url", "value": "={{ $env.N8N_WEBHOOK_BASE_URL }}/whisper-gate?session={{ $json.sessionId }}" },
+            { "name": "Method", "value": "POST" },
+            { "name": "StatusCallback", "value": "={{ $env.N8N_WEBHOOK_BASE_URL }}/spray-status?session={{ $json.sessionId }}" },
+            { "name": "StatusCallbackMethod", "value": "POST" },
+            { "name": "Timeout", "value": "={{ $env.SPRAY_RING_WINDOW || 30 }}" }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpBasicAuth": { "id": "REPLACE_SIGNALWIRE_CREDENTIAL_ID", "name": "SignalWire REST (ProjectID/Token)" }
+      }
+    },
+    {
+      "id": "collect-legs",
+      "name": "Collect Legs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 300],
+      "parameters": {
+        "jsCode": "// Merge originate responses with the spray session context.\nlet init;\ntry { init = $('Init Sales Spray').first().json; } catch (e) { init = $('Init Tech Spray').first().json; }\nconst legs = [];\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  if (j.sid) legs.push({ sid: j.sid, number: j.to || null });\n}\nreturn [{ json: { sessionId: init.sessionId, deadline: init.deadline, legs } }];"
+      }
+    },
+    {
+      "id": "check-accepted",
+      "name": "Check Accepted (Redis)",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [500, 300],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "operation": "get",
+        "propertyName": "accepted",
+        "key": "=fws:accepted:{{ $json.sessionId }}",
+        "options": {}
+      },
+      "credentials": {
+        "redis": { "id": "REPLACE_REDIS_CREDENTIAL_ID", "name": "FWS Redis" }
+      }
+    },
+    {
+      "id": "if-accepted",
+      "name": "Accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [740, 300],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "accepted-notempty",
+              "leftValue": "={{ $json.accepted }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty", "singleValue": true }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "parse-acceptance",
+      "name": "Parse Acceptance",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [980, 180],
+      "parameters": {
+        "jsCode": "const raw = $json.accepted;\nlet acc = {};\ntry { acc = typeof raw === 'string' ? JSON.parse(raw) : (raw || {}); } catch (e) { acc = {}; }\nreturn [{ json: {\n  transfer_status: 'human_ready',\n  agent_call_sid: acc.callSid || null,\n  transfer_number: acc.number || null,\n  sessionId: $json.sessionId,\n  legs: $json.legs || []\n} }];"
+      }
+    },
+    {
+      "id": "respond-human-ready",
+      "name": "Respond human_ready",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1220, 180],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ transfer_status: $json.transfer_status, agent_call_sid: $json.agent_call_sid, transfer_number: $json.transfer_number }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "list-other-legs",
+      "name": "List Other Legs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1460, 180],
+      "parameters": {
+        "jsCode": "const keep = $json.agent_call_sid;\nconst legs = ($json.legs || []).filter(l => l.sid && l.sid !== keep);\nreturn legs.map(l => ({ json: { sid: l.sid } }));"
+      }
+    },
+    {
+      "id": "if-window",
+      "name": "Still Within Window?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [980, 420],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "now-lt-deadline",
+              "leftValue": "={{ Date.now() }}",
+              "rightValue": "={{ $json.deadline }}",
+              "operator": { "type": "number", "operation": "lt" }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "wait-1s",
+      "name": "Wait 1 Second",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [980, 560],
+      "webhookId": "fws-wait-poll",
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 1,
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "respond-no-human",
+      "name": "Respond no_human",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1220, 420],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"transfer_status\": \"no_human\" }",
+        "options": {}
+      }
+    },
+    {
+      "id": "list-all-legs",
+      "name": "List All Legs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1460, 420],
+      "parameters": {
+        "jsCode": "return ($json.legs || []).filter(l => l.sid).map(l => ({ json: { sid: l.sid } }));"
+      }
+    },
+    {
+      "id": "hangup-leg",
+      "name": "Hang Up Leg (SignalWire)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1700, 300],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "=https://{{ $env.SIGNALWIRE_SPACE_URL }}/api/laml/2010-04-01/Accounts/{{ $env.SIGNALWIRE_PROJECT_ID }}/Calls/{{ $json.sid }}.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            { "name": "Status", "value": "completed" }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpBasicAuth": { "id": "REPLACE_SIGNALWIRE_CREDENTIAL_ID", "name": "SignalWire REST (ProjectID/Token)" }
+      }
+    }
+  ],
+  "connections": {
+    "Whisper Gate": {
+      "main": [
+        [{ "node": "Whisper Gate XML", "type": "main", "index": 0 }],
+        [{ "node": "Whisper Gate XML", "type": "main", "index": 0 }]
+      ]
+    },
+    "Whisper Confirm": {
+      "main": [[{ "node": "Pressed One?", "type": "main", "index": 0 }]]
+    },
+    "Pressed One?": {
+      "main": [
+        [{ "node": "Record Acceptance (Redis)", "type": "main", "index": 0 }],
+        [{ "node": "Decline XML", "type": "main", "index": 0 }]
+      ]
+    },
+    "Record Acceptance (Redis)": {
+      "main": [[{ "node": "Accept XML (free the agent line)", "type": "main", "index": 0 }]]
+    },
+    "Spray Status": {
+      "main": [[{ "node": "Log Leg Status (Redis)", "type": "main", "index": 0 }]]
+    },
+    "Attempt Live Transfer": {
+      "main": [[{ "node": "Init Sales Spray", "type": "main", "index": 0 }]]
+    },
+    "Attempt Tech Transfer": {
+      "main": [[{ "node": "Init Tech Spray", "type": "main", "index": 0 }]]
+    },
+    "Init Sales Spray": {
+      "main": [[{ "node": "Originate Leg (SignalWire)", "type": "main", "index": 0 }]]
+    },
+    "Init Tech Spray": {
+      "main": [[{ "node": "Originate Leg (SignalWire)", "type": "main", "index": 0 }]]
+    },
+    "Originate Leg (SignalWire)": {
+      "main": [[{ "node": "Collect Legs", "type": "main", "index": 0 }]]
+    },
+    "Collect Legs": {
+      "main": [[{ "node": "Check Accepted (Redis)", "type": "main", "index": 0 }]]
+    },
+    "Check Accepted (Redis)": {
+      "main": [[{ "node": "Accepted?", "type": "main", "index": 0 }]]
+    },
+    "Accepted?": {
+      "main": [
+        [{ "node": "Parse Acceptance", "type": "main", "index": 0 }],
+        [{ "node": "Still Within Window?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse Acceptance": {
+      "main": [[{ "node": "Respond human_ready", "type": "main", "index": 0 }]]
+    },
+    "Respond human_ready": {
+      "main": [[{ "node": "List Other Legs", "type": "main", "index": 0 }]]
+    },
+    "List Other Legs": {
+      "main": [[{ "node": "Hang Up Leg (SignalWire)", "type": "main", "index": 0 }]]
+    },
+    "Still Within Window?": {
+      "main": [
+        [{ "node": "Wait 1 Second", "type": "main", "index": 0 }],
+        [{ "node": "Respond no_human", "type": "main", "index": 0 }]
+      ]
+    },
+    "Wait 1 Second": {
+      "main": [[{ "node": "Check Accepted (Redis)", "type": "main", "index": 0 }]]
+    },
+    "Respond no_human": {
+      "main": [[{ "node": "List All Legs", "type": "main", "index": 0 }]]
+    },
+    "List All Legs": {
+      "main": [[{ "node": "Hang Up Leg (SignalWire)", "type": "main", "index": 0 }]]
+    }
+  }
+}

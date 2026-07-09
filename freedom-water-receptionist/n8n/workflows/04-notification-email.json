@@ -1,0 +1,67 @@
+{
+  "name": "FWS 04 — SAS Flex Notification Email (NOTIFICATION_MODE gated)",
+  "settings": { "executionOrder": "v1" },
+  "meta": { "templateCredsSetupCompleted": false },
+  "nodes": [
+    {
+      "id": "ne-webhook",
+      "name": "Send Notification Email In",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-460, 0],
+      "webhookId": "fws-send-notification-email",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "send_notification_email",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "ne-build",
+      "name": "Build SAS Flex Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-220, 0],
+      "parameters": {
+        "jsCode": "// Builds the SAS Flex-format HTML email. Recipient is gated by NOTIFICATION_MODE.\nconst body = $json.body || {};\nconst p = body.args || body;\nconst mode = String($env.NOTIFICATION_MODE || 'TEST').toUpperCase();\nconst callType = p.call_type === 'Tech Support' ? 'Tech Support' : 'Sales Information';\nlet toEmail;\nif (mode === 'LIVE') {\n  toEmail = callType === 'Tech Support' ? ($env.LIVE_TECH_EMAIL || $env.TEST_EMAIL) : ($env.LIVE_SALES_EMAIL || $env.TEST_EMAIL);\n} else {\n  toEmail = $env.TEST_EMAIL || 'jeff@jaggededgemarketing.com';\n}\nconst esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst tz = $env.COMPANY_TIMEZONE || 'America/Los_Angeles';\nconst start = p.session_start_iso ? new Date(p.session_start_iso) : new Date();\nconst dParts = new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'numeric', day: 'numeric', year: 'numeric' }).format(start);\nconst tParts = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true }).format(start);\nconst sessionStart = `${dParts} ${tParts}`;\nconst warm = p.transfer_status === 'human_ready' ? 'Connected' : 'No answer';\nconst workflowPath = callType === 'Tech Support' ? 'Tech Support - Equals - Tech Support' : 'Sales Information - Equals - Sales Information';\nconst callerName = `${p.first_name || ''} ${p.last_name || ''}`.trim();\nlet outcome = p.call_outcome;\nif (!outcome) {\n  if (callType === 'Tech Support') outcome = warm === 'Connected' ? 'Tech Support - Transferred' : 'General Message - Tech Support';\n  else outcome = warm === 'Connected' ? 'Sales Inquiry - Transferred' : 'Sales Inquiry - Unable to Transfer';\n}\nconst rows = [\n  ['City', p.city], ['State', p.state], ['Main Phone', p.phone_number], ['Email', p.email],\n  ['DNIS', p.dnis || $env.SIGNALWIRE_INBOUND_NUMBER || ''], ['Greeting', callType], ['Warm Transfer', warm],\n  ['Session Start Date', sessionStart], ['Workflow Path', workflowPath],\n  ['CityWatervPrivateWell', p.water_source], ['Caller Name', callerName]\n];\nconst tableRows = rows.map(([k, v]) => `      <tr>\\n        <td style=\\\"background-color:#f2f2f2;border:1px solid #dddddd;padding:8px 12px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#333333;font-weight:bold;width:220px;\\\">${esc(k)}</td>\\n        <td style=\\\"background-color:#ffffff;border:1px solid #dddddd;padding:8px 12px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#333333;\\\">${esc(v)}</td>\\n      </tr>`).join('\\n');\nconst sys = [\n  ['Transfer Name', p.transfer_name || (warm === 'Connected' ? 'Senior Sales Agent' : '')],\n  ['Transfer Number', p.transfer_number || ''],\n  ['Agent ID', p.agent_id || $env.RETELL_AGENT_ID || ''],\n  ['Agent Name', p.agent_name || 'Freedom Water Systems Receptionist'],\n  ['Script Name', 'Freedom Water Systems'],\n  ['Caller ID', p.caller_id || p.phone_number || ''],\n  ['Call Outcome', outcome]\n];\nconst sysBlock = sys.map(([k, v]) => `${esc(k)}: ${esc(v)}`).join('<br>\\n');\nconst html = `<div style=\\\"max-width:640px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;\\\">\\n  <h2 style=\\\"font-family:Arial,Helvetica,sans-serif;font-size:18px;color:#222222;\\\">New SAS Flex Message</h2>\\n  <table cellpadding=\\\"0\\\" cellspacing=\\\"0\\\" style=\\\"border-collapse:collapse;width:100%;\\\">\\n${tableRows}\\n  </table>\\n  <p style=\\\"font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#555555;margin-top:20px;\\\">\\n    <strong>System details</strong><br>\\n${sysBlock}\\n  </p>\\n</div>`;\nreturn [{ json: { toEmail, subject: 'You have a new call from SAS Flex', html, mode, call_outcome: outcome } }];"
+      }
+    },
+    {
+      "id": "ne-respond",
+      "name": "Respond Sent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [20, 0],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'sent', mode: $json.mode, to: $json.toEmail }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "ne-send",
+      "name": "Send SAS Email (SMTP)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [260, 0],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM || 'Freedom Water Systems <notifications@freedomwatersystems.com>' }}",
+        "toEmail": "={{ $json.toEmail }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "credentials": {
+        "smtp": { "id": "REPLACE_SMTP_CREDENTIAL_ID", "name": "FWS SMTP" }
+      }
+    }
+  ],
+  "connections": {
+    "Send Notification Email In": { "main": [[{ "node": "Build SAS Flex Email", "type": "main", "index": 0 }]] },
+    "Build SAS Flex Email": { "main": [[{ "node": "Respond Sent", "type": "main", "index": 0 }]] },
+    "Respond Sent": { "main": [[{ "node": "Send SAS Email (SMTP)", "type": "main", "index": 0 }]] }
+  }
+}
